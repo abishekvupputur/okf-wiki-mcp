@@ -505,7 +505,7 @@ def _navbox(cid: str, known: dict) -> str:
         boxes.append(f'<div class="navbox"><h2>Pages under {esc(_title(cid, known[cid]))}</h2><ul>{mine}</ul></div>')
     parent = posixpath.dirname(cid)
     if parent and parent in known:
-        boxes.append(f'<div class="navbox"><h2><a href="/c/{esc(parent)}">{esc(_title(parent, known[parent]))}</a></h2>'
+        boxes.append(f'<div class="navbox"><h2>Pages in <a href="/c/{esc(parent)}">{esc(_title(parent, known[parent]))}</a></h2>'
                      f'<ul>{items(parent)}</ul></div>')
     return "".join(boxes)
 
