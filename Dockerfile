@@ -1,6 +1,6 @@
 FROM python:3.14-slim
 # git: every bundle is a repository (history, restore). tar: bundle export.
-RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
 WORKDIR /srv
 COPY requirements.txt .
 # pip is only needed to build; removing it (and its bundled wheel) drops its vendored, often-outdated
