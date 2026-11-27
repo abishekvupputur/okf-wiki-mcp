@@ -1,4 +1,6 @@
 FROM python:3.14-slim
+# PKG_REFRESH = the deploy date: re-runs the package upgrade once a day
+ARG PKG_REFRESH=
 # git: every bundle is a repository (history, restore). tar: bundle export.
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
 WORKDIR /srv
