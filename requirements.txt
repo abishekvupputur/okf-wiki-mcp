@@ -1,4 +1,4 @@
-fastmcp==4.2.5
+fastmcp==4.2.6
 httpx
 cryptography
 py-key-value-aio[disk]
