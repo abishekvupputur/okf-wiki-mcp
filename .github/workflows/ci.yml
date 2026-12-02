@@ -1,6 +1,6 @@
 name: CI
 
-# PRs: gitleaks + image build + Trivy + Snyk (the checks, nothing pushed).
+# PRs: gitleaks + Snyk Code + image build + Trivy + Snyk container (the checks, nothing pushed).
 # main, weekly run, manual: the same, then push `latest` and `sha-<short>` to Docker Hub and ghcr.io.
 # Version tag (`git tag v0.2.0 && git push origin v0.2.0`, must match VERSION): the same, then push
 # `0.2.0`, `0.2` and `latest`, and create a GitHub release with generated notes.
@@ -42,8 +42,27 @@ jobs:
             -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
             ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact --verbose
 
+  # Snyk Code: static analysis of the source (the image job's Snyk step covers dependencies and OS).
+  # Needs Snyk Code enabled in the Snyk org settings; skipped without SNYK_TOKEN (fork PRs).
+  snyk-code:
+    runs-on: ubuntu-latest
+    env:
+      SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.SNYK_TOKEN != ''
+        with:
+          persist-credentials: false
+      - name: Snyk Code
+        if: env.SNYK_TOKEN != ''
+        run: |
+          curl -sfLo /tmp/snyk https://downloads.snyk.io/cli/v1.1309.0/snyk-linux
+          echo "4802579c2818938a2f4849d270df1139f310104286a8a5c6305328a3c2eb9e1c  /tmp/snyk" | sha256sum -c -
+          chmod +x /tmp/snyk
+          /tmp/snyk code test --severity-threshold=high
+
   image:
-    needs: gitleaks
+    needs: [gitleaks, snyk-code]
     runs-on: ubuntu-latest
     permissions:
       contents: read
