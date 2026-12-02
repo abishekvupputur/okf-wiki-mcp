@@ -88,12 +88,15 @@ facts. Each folder gets a generated `index.md`, and the root keeps a `log.md`.
 **Just for you, on your own machine** (no sign-in):
 
 ```sh
-git clone https://github.com/abishekvupputur/okf-wiki-mcp.git && cd okf-wiki-mcp
-docker build -t okf-wiki-mcp .
 docker run -d --name kb -p 127.0.0.1:8000:8000 -v kb-data:/data \
-  -e KB_AUTH=none -e PUBLIC_URL=http://127.0.0.1:8000 okf-wiki-mcp
+  -e KB_AUTH=none -e PUBLIC_URL=http://127.0.0.1:8000 abishekvupputur/okf-wiki-mcp:0.1
 claude mcp add --transport http kb http://127.0.0.1:8000/mcp
 ```
+
+The image is on [Docker Hub](https://hub.docker.com/r/abishekvupputur/okf-wiki-mcp) and
+[GitHub Packages](https://github.com/abishekvupputur/okf-wiki-mcp/pkgs/container/okf-wiki-mcp)
+(`ghcr.io/abishekvupputur/okf-wiki-mcp`): `X.Y.Z` and `X.Y` for releases, `latest` for main (rebuilt
+weekly with OS updates). To build it yourself: `docker build -t okf-wiki-mcp .` in a clone.
 
 Open http://127.0.0.1:8000 for the web UI. With `KB_AUTH=none`, **anyone who can reach the port can
 read and change everything**, so keep it on localhost or a private network.
@@ -213,3 +216,9 @@ EOF
 
 [MIT](LICENSE). The vendored [sigma.js](https://github.com/jacomyal/sigma.js) and
 [graphology](https://github.com/graphology/graphology) in `app/static/vendor/` are MIT as well.
+
+## Releases
+
+The version is in `VERSION`. To release: bump it, merge, then `git tag vX.Y.Z && git push origin vX.Y.Z`.
+CI checks the tag matches `VERSION`, scans the image (gitleaks, Trivy, Snyk), pushes it to Docker Hub
+and GitHub Packages, and creates the GitHub release.
