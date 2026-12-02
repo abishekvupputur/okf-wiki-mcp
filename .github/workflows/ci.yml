@@ -1,7 +1,11 @@
 name: CI
 
-# PRs: gitleaks + image build + Trivy (the checks, nothing pushed).
-# main, v* tags, weekly run, manual: the same, then push to Docker Hub if the scans pass.
+# PRs: gitleaks + image build + Trivy + Snyk (the checks, nothing pushed).
+# main, weekly run, manual: the same, then push `latest` and `sha-<short>` to Docker Hub.
+# Version tag (`git tag v0.2.0 && git push origin v0.2.0`, must match VERSION): the same, then push
+# `0.2.0`, `0.2` and `latest`, and create a GitHub release with generated notes.
+#
+# Third-party actions are pinned to commit SHAs (a tag can be repointed); the comment says which version.
 on:
   pull_request:
     branches: [main]
@@ -27,8 +31,9 @@ jobs:
   gitleaks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0   # scan the whole history, not just the tip
       - name: gitleaks (all commits)
         run: |
@@ -42,12 +47,21 @@ jobs:
     env:
       SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}   # job level, so the Snyk step's `if` can see it
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: docker/setup-buildx-action@v4
+      # A release tag and VERSION have to agree, or the image would be labelled with the wrong version.
+      - name: Check the tag matches VERSION
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          v="$(cat VERSION)"
+          [ "$GITHUB_REF_NAME" = "v$v" ] || { echo "Tag $GITHUB_REF_NAME does not match VERSION $v" >&2; exit 1; }
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE }}
           tags: |
@@ -62,7 +76,7 @@ jobs:
         run: echo "today=$(date -u +%F)" >> "$GITHUB_OUTPUT"
 
       - name: Build
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64
@@ -90,14 +104,14 @@ jobs:
           ./snyk container test okf-wiki-mcp:ci --file=Dockerfile --severity-threshold=high
 
       - if: env.PUSH == 'true'
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Push (from the build cache)
         if: env.PUSH == 'true'
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64
@@ -106,3 +120,17 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create the release; only this job can write
+    steps:
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ env.IMAGE }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --notes "Docker image: ${IMAGE#docker.io/}:${GITHUB_REF_NAME#v}"
