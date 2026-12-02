@@ -1,7 +1,7 @@
 name: CI
 
 # PRs: gitleaks + image build + Trivy + Snyk (the checks, nothing pushed).
-# main, weekly run, manual: the same, then push `latest` and `sha-<short>` to Docker Hub.
+# main, weekly run, manual: the same, then push `latest` and `sha-<short>` to Docker Hub and ghcr.io.
 # Version tag (`git tag v0.2.0 && git push origin v0.2.0`, must match VERSION): the same, then push
 # `0.2.0`, `0.2` and `latest`, and create a GitHub release with generated notes.
 #
@@ -25,6 +25,7 @@ concurrency:
 
 env:
   IMAGE: docker.io/${{ vars.DOCKERHUB_USERNAME || 'local' }}/okf-wiki-mcp
+  GHCR_IMAGE: ghcr.io/${{ github.repository }}   # GitHub Packages, shown on the repo page
   PUSH: ${{ github.event_name != 'pull_request' }}
 
 jobs:
@@ -44,6 +45,9 @@ jobs:
   image:
     needs: gitleaks
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write   # push to ghcr.io with the job's GITHUB_TOKEN
     env:
       SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}   # job level, so the Snyk step's `if` can see it
     steps:
@@ -63,7 +67,9 @@ jobs:
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ${{ env.IMAGE }}
+          images: |
+            ${{ env.IMAGE }}
+            ${{ env.GHCR_IMAGE }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}
@@ -109,6 +115,13 @@ jobs:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      - if: env.PUSH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
       - name: Push (from the build cache)
         if: env.PUSH == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -132,5 +145,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           IMAGE: ${{ env.IMAGE }}
+          GHCR_IMAGE: ${{ env.GHCR_IMAGE }}
         run: |
-          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --notes "Docker image: ${IMAGE#docker.io/}:${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --notes "Docker image: ${IMAGE#docker.io/}:${GITHUB_REF_NAME#v} (Docker Hub), ${GHCR_IMAGE}:${GITHUB_REF_NAME#v} (GitHub Packages)"
