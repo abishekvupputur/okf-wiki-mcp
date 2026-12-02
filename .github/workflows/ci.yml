@@ -119,14 +119,16 @@ jobs:
             --ignore-unfixed --exit-code 1 --no-progress okf-wiki-mcp:ci
 
       # Snyk CLI pinned and checksum-verified (no version-pinned Snyk image exists). Skipped without
-      # SNYK_TOKEN (PRs from forks get no secrets). High/critical findings fail the run.
+      # SNYK_TOKEN (PRs from forks get no secrets). Like Trivy's --ignore-unfixed: only high/critical
+      # findings that have an upgrade fail the run; unfixed ones (base-image Debian packages, diskcache)
+      # are listed in the log but can't be acted on.
       - name: Snyk (image)
         if: env.SNYK_TOKEN != ''
         run: |
           curl -sfLo snyk https://downloads.snyk.io/cli/v1.1309.0/snyk-linux
           echo "4802579c2818938a2f4849d270df1139f310104286a8a5c6305328a3c2eb9e1c  snyk" | sha256sum -c -
           chmod +x snyk
-          ./snyk container test okf-wiki-mcp:ci --file=Dockerfile --severity-threshold=high
+          ./snyk container test okf-wiki-mcp:ci --file=Dockerfile --severity-threshold=high --fail-on=upgradable
 
       - if: env.PUSH == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
