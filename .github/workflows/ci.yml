@@ -167,5 +167,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           IMAGE: ${{ env.IMAGE }}
           GHCR_IMAGE: ${{ env.GHCR_IMAGE }}
+        # The download is the Docker image: the notes start with its Docker Hub page and pull commands.
         run: |
-          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --notes "Docker image: ${IMAGE#docker.io/}:${GITHUB_REF_NAME#v} (Docker Hub), ${GHCR_IMAGE}:${GITHUB_REF_NAME#v} (GitHub Packages)"
+          hub="${IMAGE#docker.io/}"
+          v="${GITHUB_REF_NAME#v}"
+          {
+            echo "## Download"
+            echo
+            echo "[**Docker Hub: $hub**](https://hub.docker.com/r/$hub/tags?name=$v)"
+            echo
+            echo '```sh'
+            echo "docker pull $hub:$v"
+            echo "# or from GitHub Packages:"
+            echo "docker pull $GHCR_IMAGE:$v"
+            echo '```'
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --notes-file notes.md
