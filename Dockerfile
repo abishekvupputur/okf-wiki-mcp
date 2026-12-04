@@ -2,7 +2,8 @@ FROM python:3.14-slim
 # PKG_REFRESH = the deploy date: re-runs the package upgrade once a day
 ARG PKG_REFRESH=
 # git: every bundle is a repository (history, restore). tar: bundle export.
-# hadolint ignore=DL3008 -- unpinned on purpose: every build takes the newest OS fixes
+# Unpinned on purpose: every build takes the newest OS fixes.
+# hadolint ignore=DL3008
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
 WORKDIR /srv
 COPY requirements.txt .
