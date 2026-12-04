@@ -1,4 +1,4 @@
-FROM python:3.14-slim
+FROM python:3.15-slim
 # PKG_REFRESH = the deploy date: re-runs the package upgrade once a day
 ARG PKG_REFRESH=
 # git: every bundle is a repository (history, restore). tar: bundle export.
