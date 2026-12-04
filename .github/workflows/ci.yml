@@ -1,11 +1,14 @@
 name: CI
 
-# PRs: gitleaks + Snyk Code + image build + Trivy + Snyk container (the checks, nothing pushed).
-# main, weekly run, manual: the same, then push `latest` and `sha-<short>` to Docker Hub and ghcr.io.
-# Weekly and manual runs also rebuild the newest release (its tag's code, today's apt upgrade) and push
-# `X.Y.Z` and `X.Y` again if the scans pass, so a pinned deploy gets OS fixes without a new release.
-# Version tag (`git tag v0.2.0 && git push origin v0.2.0`, must match VERSION): the same, then push
-# `0.2.0`, `0.2` and `latest`, and create a GitHub release with generated notes.
+# One build, shared as an artifact: `build` makes the image, `trivy` and `snyk` scan it in parallel, and
+# `image (current)` passes only if all checks did, then pushes exactly that image (not on PRs).
+# main: `latest` and `sha-<short>`, to Docker Hub and ghcr.io.
+# Version tag (`git tag v0.2.0 && git push origin v0.2.0`, must match VERSION): `0.2.0`, `0.2` and
+# `latest`, and a GitHub release with generated notes.
+# Weekly: main again, plus this workflow on the newest release tag, so a pinned deploy gets OS fixes
+# (`X.Y.Z` and `X.Y` are pushed again, `latest` isn't).
+# No build cache: saving and loading the 2 GB image took longer than building it (~1 min).
+# CodeQL runs from GitHub's default setup (repo settings), not from here.
 #
 # Third-party actions are pinned to commit SHAs (a tag can be repointed); the comment says which version.
 on:
@@ -15,7 +18,7 @@ on:
     branches: [main]
     tags: ["v*"]
   schedule:
-    - cron: "0 5 * * 1"   # Mondays 05:00 UTC: rescan with a fresh Trivy DB and rebuild with today's apt upgrade
+    - cron: "0 5 * * 1"   # Mondays 05:00 UTC: fresh OS packages and scan databases
   workflow_dispatch:
 
 permissions:
@@ -63,40 +66,22 @@ jobs:
           chmod +x /tmp/snyk
           /tmp/snyk code test --severity-threshold=high
 
-  image:
-    needs: [gitleaks, snyk-code]
+  hadolint:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        # current: the pushed/PR'd code. release: the newest v* release, rebuilt (weekly and manual runs only).
-        target: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["current","release"]' || '["current"]') }}
-    permissions:
-      contents: read
-      packages: write   # push to ghcr.io with the job's GITHUB_TOKEN
-    env:
-      SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}   # job level, so the Snyk step's `if` can see it
     steps:
-      - name: Newest release
-        id: rel
-        if: matrix.target == 'release'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="$(gh release view -R "$GITHUB_REPOSITORY" --json tagName -q .tagName)"
-          v="${tag#v}"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-          echo "minor=${v%.*}" >> "$GITHUB_OUTPUT"
-          echo "Rebuilding $tag" >> "$GITHUB_STEP_SUMMARY"
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ steps.rel.outputs.tag || github.ref }}
+      - run: docker run --rm -i hadolint/hadolint:v2.15.1 hadolint --failure-threshold warning - < Dockerfile
 
-      - id: head
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      tags: ${{ steps.meta.outputs.tags }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # A release tag and VERSION have to agree, or the image would be labelled with the wrong version.
       - name: Check the tag matches VERSION
@@ -105,15 +90,14 @@ jobs:
           v="$(cat VERSION)"
           [ "$GITHUB_REF_NAME" = "v$v" ] || { echo "Tag $GITHUB_REF_NAME does not match VERSION $v" >&2; exit 1; }
 
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
       - id: meta
-        if: matrix.target == 'current'
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: |
             ${{ env.IMAGE }}
             ${{ env.GHCR_IMAGE }}
+          # a new release becomes `latest`; its weekly rebuild doesn't
+          flavor: latest=${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}
@@ -121,83 +105,122 @@ jobs:
             type=sha
             type=ref,event=pr
 
-      # The release rebuild only replaces the version tags; `latest` stays with main.
-      - id: meta-release
-        if: matrix.target == 'release'
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: |
-            ${{ env.IMAGE }}
-            ${{ env.GHCR_IMAGE }}
-          flavor: latest=false
-          tags: |
-            type=raw,value=${{ steps.rel.outputs.version }}
-            type=raw,value=${{ steps.rel.outputs.minor }}
-          labels: |
-            org.opencontainers.image.version=${{ steps.rel.outputs.version }}
-            org.opencontainers.image.revision=${{ steps.head.outputs.sha }}
-
-      # PKG_REFRESH = today's date, so the cached apt-get upgrade layer re-runs once a day (as on bigfootpi)
-      - id: date
-        run: echo "today=$(date -u +%F)" >> "$GITHUB_OUTPUT"
-
-      - name: Build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          platforms: linux/amd64
-          build-args: PKG_REFRESH=${{ steps.date.outputs.today }}
           load: true
           tags: okf-wiki-mcp:ci
-          cache-from: type=gha,scope=${{ matrix.target }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.target }}
+          labels: ${{ steps.meta.outputs.labels }}
 
-      # Fails on CRITICAL/HIGH findings that have a fix; unfixed ones only show in the table.
-      - name: Trivy (image)
-        run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-            aquasec/trivy:0.77.0 image --scanners vuln --severity CRITICAL,HIGH \
-            --ignore-unfixed --exit-code 1 --no-progress okf-wiki-mcp:ci
+      - run: docker save okf-wiki-mcp:ci -o image.tar
 
-      # Snyk CLI pinned and checksum-verified (no version-pinned Snyk image exists). Skipped without
-      # SNYK_TOKEN (PRs from forks get no secrets). Like Trivy's --ignore-unfixed: only high/critical
-      # findings that have an upgrade fail the run; unfixed ones (base-image Debian packages, diskcache)
-      # are listed in the log but can't be acted on.
-      - name: Snyk (image)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image
+          path: image.tar
+          compression-level: 0   # mostly model weights, which don't compress
+          retention-days: 1
+
+  # Fails on CRITICAL/HIGH findings that have a fix. The results are also in Security > Code scanning.
+  trivy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write   # upload to code scanning
+    env:
+      TRIVY: docker run --rm -v ${{ github.workspace }}:/w -v trivy:/root/.cache aquasec/trivy:0.77.0 image --input /w/image.tar --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed --no-progress
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+      - run: $TRIVY --format sarif --output /w/trivy.sarif
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        with:
+          sarif_file: trivy.sarif
+          category: trivy-image
+      - run: $TRIVY --exit-code 1
+
+  # Snyk CLI pinned and checksum-verified (no version-pinned Snyk image exists). Skipped without
+  # SNYK_TOKEN (PRs from forks get no secrets). Like Trivy's --ignore-unfixed: only high/critical
+  # findings that have an upgrade fail the run; unfixed ones (base-image Debian packages, diskcache)
+  # are listed in the log but can't be acted on.
+  snyk:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.SNYK_TOKEN != ''
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.SNYK_TOKEN != ''
+        with:
+          name: image
+      - name: Snyk
         if: env.SNYK_TOKEN != ''
         run: |
           curl -sfLo snyk https://downloads.snyk.io/cli/v1.1309.0/snyk-linux
           echo "4802579c2818938a2f4849d270df1139f310104286a8a5c6305328a3c2eb9e1c  snyk" | sha256sum -c -
           chmod +x snyk
-          ./snyk container test okf-wiki-mcp:ci --file=Dockerfile --severity-threshold=high --fail-on=upgradable
+          ./snyk container test docker-archive:image.tar --file=Dockerfile --severity-threshold=high --fail-on=upgradable
 
-      - if: env.PUSH == 'true'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+  # The ruleset for main requires this check by this name. always(): a skipped job would count as passed.
+  image:
+    name: image (current)
+    if: always()
+    needs: [gitleaks, snyk-code, hadolint, build, trivy, snyk]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write   # push to ghcr.io with the job's GITHUB_TOKEN
+    steps:
+      - name: All checks passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          [ "$RESULTS" = "success success success success success success" ]
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: env.PUSH == 'true'
+        with:
+          name: image
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: env.PUSH == 'true'
         with:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - if: env.PUSH == 'true'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: env.PUSH == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-
-      - name: Push (from the build cache)
+      - name: Push the scanned image
         if: env.PUSH == 'true'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          platforms: linux/amd64
-          build-args: PKG_REFRESH=${{ steps.date.outputs.today }}
-          push: true
-          tags: ${{ steps.meta.outputs.tags || steps.meta-release.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels || steps.meta-release.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.target }}
+        env:
+          TAGS: ${{ needs.build.outputs.tags }}
+        run: |
+          docker load -i image.tar
+          for t in $TAGS; do docker tag okf-wiki-mcp:ci "$t"; docker push -q "$t"; done
+
+  # Runs this workflow on the newest release's tag (weekly and manual runs on main).
+  rebuild-release:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write   # start the run
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: gh workflow run ci.yml --ref "$(gh release view --json tagName -q .tagName)"
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: image
     runs-on: ubuntu-latest
     permissions:

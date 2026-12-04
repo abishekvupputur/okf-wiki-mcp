@@ -220,5 +220,5 @@ EOF
 ## Releases
 
 The version is in `VERSION`. To release: bump it, merge, then `git tag vX.Y.Z && git push origin vX.Y.Z`.
-CI checks the tag matches `VERSION`, scans the image (gitleaks, Trivy, Snyk), pushes it to Docker Hub
+CI checks the tag matches `VERSION`, scans the image (gitleaks, hadolint, Trivy, Snyk), pushes it to Docker Hub
 and GitHub Packages, and creates the GitHub release.
